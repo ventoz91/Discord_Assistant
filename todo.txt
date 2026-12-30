@@ -51,6 +51,9 @@ modded Minecraft moved to the desktop PC as a systemd user service (SSH + scoped
 removed Valheim/Enshrouded (Windows-only, never worked from the Docker container)
 Dragonwilds on the web dashboard; fix crash on whitespace-only replies
 scripts/prod-env.sh — safe edits to the deployed .env (backup, masking, recreate)
+reliability pass (2026-12-29) — clean shutdown, atomic data files, reminder retries, player-only
+  death messages, summaries cover everything they delete; !image moved from Google to Tavily
+!tldr [url] — fetch a page (Tavily extract) and summarize it in character; no url = last link in channel
 
 --- TODO ---
 
@@ -58,6 +61,7 @@ scripts/prod-env.sh — safe edits to the deployed .env (backup, masking, recrea
 full voice channel presence — /voice join: bot joins VC, records via discord.sinks, transcribes
   with OpenAI Whisper API, generates in-character RAG-aware response, speaks back via OpenAI TTS;
   transcripts stored in RAG; full two-way voice companion, not just transcription
+  (transcription-only is a sensible first step)
 autonomous agent mode — /agent <goal>: Ralph takes a multi-step goal and runs an agentic loop
   (plan → search → execute → reflect → post progress); uses existing tool-calling infrastructure
   (Tavily, image gen, RAG); can handle complex tasks like research, planning, summarisation
@@ -69,18 +73,15 @@ autonomous agent mode — /agent <goal>: Ralph takes a multi-step goal and runs 
   (gamefunc/adventure.py + gamefunc/adventure_panel.py)
 message threading — post long responses or generated images as Discord thread replies to keep
   channels clean and group conversation naturally
-!tldr <url> — user pastes a URL, bot fetches and summarizes in character; thin layer on top of
-  existing Tavily/HTTP infra
 !poll "question" "opt1" "opt2" ... — bot posts embed with reaction buttons, tallies after set
   time, announces winner in character; fits personality system naturally
-voice channel transcription — bot joins VC, records via discord.sinks, transcribes with Whisper,
-  stores transcript in RAG (complex but high value)
-allow multiple channels to contribute to the same RAG database
+cross-channel memory (INT-4) — let several channels share or fall back to each other's RAG database
+pinned memories (INT-3) — "remember that X" saves a permanent memory; !pins to list them
+reactions as feedback (INT-2) — emoji reactions on replies score those memories up or down
+intent classification (INT-5) — work out what a message wants before assembling context for it
 add personality-specific memory (separate DB per personality, not just per channel)
 RAG periodic compression — scheduled job that clusters similar past messages and summarizes
   them into a single high-value "distilled memory" entry; keeps DB lean as it grows (complex)
-Ollama support for chat completions — swap OpenAI client base_url to localhost:11434;
-  Ollama is OpenAI-compatible so changes are minimal; keep OpenAI for image gen/analysis
 per-channel model config — some channels use local model (cheap), others use cloud (quality)
 
 --- PARKED: OLLAMA (revisit every so often) ---
@@ -102,10 +103,5 @@ Bot side (small code change in responses.py):
   update MODEL_CHAT to match the pulled Ollama model name
   create chat_client = OpenAI(base_url=ollama_url, api_key="ollama") when env var is set
   generate_gpt_response and analyze_image use chat_client; image gen/transform stay on OpenAI client
-  vision gotcha: analyze_image needs a vision-capable model — may want OPENAI_MODEL_VISION=gpt-4o
+  vision gotcha: analyze_image needs a vision-capable model — may want OPENAI_MODEL_VISION=<OpenAI model>
     as a separate env var so image analysis always hits OpenAI regardless of OLLAMA_BASE_URL
-
---- WAITING: SERVER MOVE ---
-Notes: server has 2x Xeon E5-2667 v2 (32 threads), ~100GB DDR3, GTX 1070 8GB passed through to VM — GPU passthrough already confirmed working
-keep OpenAI API for image generation and analysis (no local equivalent)
-consider running ChromaDB on the server too so RAG data persists there rather than locally

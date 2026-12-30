@@ -595,6 +595,7 @@ Most commands work as both `!prefix` and `/slash`. Exceptions are noted.
 | `!memory` | `/memory` | Show how many chunks are stored for this channel |
 | `!missed` | `/missed` | Catch up on what happened since you were last here |
 | `!summarize` | `/summarize` | TL;DR of recent conversation |
+| `!tldr [url]` | `/tldr` | Summarize a web page in character; with no link, the last one someone posted in the channel |
 | `!cleardocs` | `/cleardocs` | Remove stored documents (keeps message history) |
 | `!clearall` | — | Wipe all memory for this channel (requires Manage Messages) |
 | `!whoami` | `/whoami` | See the profile facts stored about you |
@@ -673,7 +674,7 @@ cogs/
   reminders.py                 — remind, reminders, unremind commands
   fun.py                      — commands/help (formatted text list), simulate, sandwich
   models.py                    — /model (model picker dropdowns) and /usage (spend summary)
-  rag.py                      — learn, memory, missed, summarize, cleardocs, clearall,
+  rag.py                      — learn, memory, missed, summarize, tldr, cleardocs, clearall,
                                 whoami, forget
 AIfunc/
   responses.py                — BASE_SYSTEM_PROMPT; generate_gpt_response (agentic tool
@@ -750,7 +751,7 @@ webpanel/                      — browser admin panel; runs in-process with the
   templates/, static/           — Jinja2 HTML + CSS; htmx (CDN) for in-place refresh, no JS build step
 funfunc/
   image_search.py             — image search via Tavily (!image)
-  web_search.py               — Tavily web search (AI google_search tool)
+  web_search.py               — Tavily web search (AI google_search tool) and page text (!tldr)
   sandwich.py                 — random sandwich generator
 deploy/
   bot-ssh-gate.sh              — authorized_keys forced command for Docker game hosts; only runs

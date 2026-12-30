@@ -27,6 +27,7 @@ _CATEGORIES: dict[str, list[tuple[str, str]]] = {
         ("!memory  ·  /memory",        "Memory stats for this channel"),
         ("!missed  ·  /missed",        "Catch up on what happened since you were last here"),
         ("!summarize  ·  /summarize",  "TL;DR of recent conversation"),
+        ("!tldr [url]  ·  /tldr",      "TL;DR of a web page (no link: the last one posted)"),
         ("!cleardocs  ·  /cleardocs",  "Remove stored docs (keeps messages)"),
         ("!clearall",                  "Wipe all memory — requires Manage Messages"),
     ],
