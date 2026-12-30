@@ -181,7 +181,7 @@ class TestBlankReplies:
         monkeypatch.setattr(chat, "get_debate_context", lambda *a: None)
         monkeypatch.setattr(chat, "mark_surfaced", lambda *a: None)
 
-        cog = chat.ChatCog(types.SimpleNamespace(channel_image_state={}))
+        cog = chat.ChatCog(types.SimpleNamespace())
         author = types.SimpleNamespace(id=7, display_name="Knova")
         await cog._run_llm_flow(
             Channel(), author, query="hi", prompt_content="Knova: hi", message_history=[],

@@ -1,6 +1,8 @@
 import os
 import json
 
+from chatbotfunc.jsonstore import write_json
+
 _CHANNEL_PIN_PATH = os.path.join("data", "channel_personalities.json")
 _PERSONALITY_PATH = os.path.join("data", "personalities.json")
 
@@ -47,16 +49,14 @@ class PersonalityManager:
             "personalities": personalities,
             "active": active or (personalities[0] if personalities else ""),
         }
-        with open(_PERSONALITY_PATH, "w") as f:
-            json.dump(data, f, indent=2)
+        write_json(_PERSONALITY_PATH, data)
 
     def _load(self) -> dict:
         with open(_PERSONALITY_PATH, "r") as f:
             return json.load(f)
 
     def _save(self):
-        with open(_PERSONALITY_PATH, "w") as f:
-            json.dump(self._data, f, indent=2)
+        write_json(_PERSONALITY_PATH, self._data)
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -101,9 +101,7 @@ class PersonalityManager:
         return self._pins_cache
 
     def _save_pins(self, pins: dict):
-        os.makedirs(os.path.dirname(_CHANNEL_PIN_PATH), exist_ok=True)
-        with open(_CHANNEL_PIN_PATH, "w") as f:
-            json.dump(pins, f, indent=2)
+        write_json(_CHANNEL_PIN_PATH, pins)
         self._pins_cache = pins
 
     def get_channel_personality(self, channel_id: int) -> str | None:

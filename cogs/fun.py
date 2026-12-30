@@ -33,8 +33,7 @@ _CATEGORIES: dict[str, list[tuple[str, str]]] = {
     ],
     "🖼️  IMAGES": [
         ("!generate [--landscape|--portrait] <prompt>  ·  /generate",  "Generate an image with AI"),
-        ("!transform <inst>  ·  /transform",  "Transform an attached image"),
-        ("!transform last <inst>",            "Transform the last image in this channel"),
+        ("!transform <inst>  ·  /transform",  "Edit the last image here, or one you attach"),
         ("!image <query>  ·  /image",         "Search and describe an image"),
         ("(natural language)",                "Just ask in chat — it works too"),
     ],

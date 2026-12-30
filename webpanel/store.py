@@ -10,6 +10,8 @@ import json
 import os
 import time
 
+from chatbotfunc.jsonstore import write_json
+
 _STORE_PATH = os.path.join("data", "deployed_servers.json")
 
 NAME_RE_SOURCE = r"^[a-z][a-z0-9-]{1,30}$"
@@ -23,9 +25,7 @@ def _load() -> list[dict]:
 
 
 def _save(entries: list[dict]):
-    os.makedirs("data", exist_ok=True)
-    with open(_STORE_PATH, "w") as f:
-        json.dump(entries, f, indent=2)
+    write_json(_STORE_PATH, entries)
 
 
 def list_instances() -> list[dict]:

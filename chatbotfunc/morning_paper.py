@@ -14,6 +14,8 @@ import json
 import logging
 import os
 
+from chatbotfunc.jsonstore import write_json
+
 logger = logging.getLogger("bot.morning_paper")
 
 _STATE_PATH = os.path.join("data", "morning_paper_state.json")
@@ -27,9 +29,7 @@ def _load_state() -> dict:
 
 
 def _save_state(state: dict):
-    os.makedirs("data", exist_ok=True)
-    with open(_STATE_PATH, "w") as f:
-        json.dump(state, f, indent=2)
+    write_json(_STATE_PATH, state)
 
 
 def _channel_ids() -> list[int]:

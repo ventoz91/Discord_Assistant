@@ -29,7 +29,8 @@ templates = Jinja2Templates(directory="webpanel/templates")
 _NAME_RE = re.compile(store.NAME_RE_SOURCE)
 _PORT_LINE_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*/\s*(tcp|udp)\s*$", re.IGNORECASE)
 # Names that would collide with a service in the hand-maintained GameDocker compose file.
-_RESERVED_NAMES = {"minecraft", "minecraft-creative", "satisfactory", "palworld", "mc-proxy", "beszel-agent"}
+_RESERVED_NAMES = {"minecraft", "minecraft-creative", "satisfactory", "palworld", "palworld-server",
+                   "dragonwilds", "factorio", "mc-proxy", "beszel-agent"}
 
 
 def _deploy_target() -> DockerComposeGameServer:

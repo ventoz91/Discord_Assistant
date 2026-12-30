@@ -17,7 +17,7 @@ All configuration lives in **`.env`** at the project root. All values are read a
 - `DISCORD_TOKEN` — Discord bot token
 - `OPENAI_API_KEY` — OpenAI API key
 - `MODEL_CHAT` — OpenAI model for chat completions (e.g. `gpt-6-sol`). `/model` in Discord can override it at runtime (`data/model_settings.json`, read via `chatbotfunc/model_settings.get_chat_model()`); background jobs keep their own `*_MODEL` settings and don't follow a switch.
-- `IMAGE_MODEL` — image model for generate/transform (default: `gpt-image-1`), also overridable via `/model`.
+- `IMAGE_MODEL` — image model for generate/transform (default: `gpt-image-2.5-flare`), also overridable via `/model`. Models OpenAI has shut down (`_RETIRED_MODELS`) are ignored here.
 - `USAGE_RETENTION_DAYS` — days of per-feature token/cost history kept in `data/usage.json` for `/usage` (default: 90).
 - `REASONING_EFFORT` — `reasoning_effort` applied to every chat call by `async_chat_completion` unless the caller passes its own (default: `none`). GPT-6 models default to medium reasoning, which Chat Completions rejects alongside function tools and whose hidden tokens would eat the small `max_completion_tokens` caps. `off` omits the param (for non-reasoning models like `gpt-4o`). All chat calls — including the simulator and Satisfactory announcer — go through this wrapper.
 - `CHANNEL_IDS` — Comma-separated Discord channel IDs the bot listens to
@@ -82,9 +82,7 @@ All configuration lives in **`.env`** at the project root. All values are read a
 - `SUMMARY_MAX_INPUT_CHARS` — Max chars of chat fed to summarizer (default: 12000).
 
 **External Services**
-- `GOOGLE_API_KEY` — Google Custom Search API key (used by `!image`)
-- `GOOGLE_CSE_ID` — Google Custom Search Engine ID (used by `!image`)
-- `TAVILY_API_KEY` — Tavily API key for AI web search tool in `chat.py`
+- `TAVILY_API_KEY` — Tavily API key for the AI web search tool and `!image`
 
 **Game Servers**
 - `MINECRAFT_VANILLA_CONNECT_URL` / `MINECRAFT_MODDED_CONNECT_URL` — free-text connection addresses shown as "Connect: ..." in the Minecraft panel's Vanilla/Modded fields (e.g. a domain, IP:port, whatever players should type in)
@@ -149,7 +147,7 @@ Per-channel ChromaDB collections in `data/chroma/`. Singleton client (`_get_clie
 - `message` — stored Discord message (`role: content`); image analysis results stored as tagged entries
 - `document` — chunk from `!learn` text or uploaded file; never expires (`expires_at=0`)
 
-**Chunk size:** 3000 chars, 300-char overlap.
+**Chunk size:** 1000 chars, 150-char overlap — the embedding model only reads 256 tokens, so larger chunks can't be fully searched. Documents stored before this change keep their old 3000-char chunks until re-learned.
 
 **Storage quality filter (`_should_store`):** user messages under 8 chars, pure emoji/URL content, and known filler phrases are discarded. Bot replies under 40 chars are also discarded. Longer bot responses always stored.
 
@@ -171,7 +169,7 @@ Per-channel ChromaDB collections in `data/chroma/`. Singleton client (`_get_clie
 
 ## Architecture Overview
 
-`main.py`: initialises `bridge.Bot`, sets shared state, calls `bot.load_extension()` for all cogs, then runs the bot and the `webpanel/` FastAPI app concurrently in one asyncio loop (`asyncio.gather(bot.start(token), uvicorn.Server(...).serve())`, inside `async with bot:` — the same pattern `bot.run()` uses internally) instead of the older single blocking `bot.run(token)`. The web panel needs no separate process/deployment: it shares `.env`, the bot's scoped SSH key (`./ssh`), and can post to Discord via `app.state.bot`.
+`main.py`: initialises `bridge.Bot`, sets shared state, calls `bot.load_extension()` for all cogs, then runs the bot and the `webpanel/` FastAPI app concurrently in one asyncio loop (`chatbotfunc/lifecycle.run_together`, inside `async with bot:`) instead of the older single blocking `bot.run(token)`. The web panel needs no separate process/deployment: it shares `.env`, the bot's scoped SSH key (`./ssh`), and can post to Discord via `app.state.bot`.
 
 **Tests:** `tests/` (pytest + pytest-asyncio, `asyncio_mode = auto`). Pure-logic coverage of history building, storage filters, retrieval decay, chat helpers, the agentic tool loop (scripted fake model), the `REASONING_EFFORT` wrapper, reminders, profile and debate extraction (structured-output parsing, truncation handling), morning-paper scheduling, `MinecraftServer` start/proxy handling and modded-via-systemd, `/model` overrides and picker, usage/cost recording, the blank-reply guard, both SSH gates (`tests/test_ssh_gate_systemd.py` too) (`tests/test_ssh_gate.py` runs `deploy/bot-ssh-gate.sh` with stubbed docker/ss against commands generated from the real `DockerComposeGameServer`, plus injection/traversal attempts), and the web panel (`DockerComposeGameServer`, `webpanel/store.py`, `webpanel/auth.py` incl. login lockout, template rendering/validation regexes, and full request/response flows via FastAPI's `TestClient` with all SSH/network calls monkeypatched) — no Discord/network/Chroma/SSH needed. Run with `python -m pytest -q`. Dev deps in `requirements-dev.txt`; runtime deps in `requirements.txt` are fully pinned.
 
@@ -196,7 +194,7 @@ Both text and reaction paths share `_run_llm_flow` (RAG retrieval + token budget
 
 Most commands use `@bridge.bridge_command()`. Exceptions:
 - **`generate`**: prefix takes an optional leading `--landscape`/`--portrait`/`--square` flag; slash has an explicit `aspect` choice option
-- **`transform`**: prefix reads `ctx.message.attachments`; slash takes explicit `discord.Attachment` option
+- **`transform`**: prefix reads `ctx.message.attachments`; slash takes an optional `discord.Attachment`. Both share `_transform_impl` and fall back to the channel's last image
 - **`simulate`**: prefix uses `*args`; slash has explicit typed `topic`, `p1`, `p2` params
 - **`learn`**: prefix reads `ctx.message.attachments`; slash takes explicit `discord.Attachment` option
 
@@ -208,6 +206,9 @@ Most commands use `@bridge.bridge_command()`. Exceptions:
 - **`chatbotfunc/utils.py`** — `fetch_message_history(channel, bot, exclude_message_id, return_cutoff)` — optionally excludes one message ID and returns the oldest in-window timestamp as a recency cutoff. Human messages are prefixed with the author's display name (`Knova: ...`) so the model can track speakers in group chats; attachment/sticker-only messages appear as placeholders (`[shared image: cat.png]`, `[sticker: wave]`) via `describe_extras()` instead of being dropped. `IMAGE_EXTENSIONS` / `VIDEO_EXTENSIONS` tuples shared with the vision path in `chat.py`. `async_chat_completion()`; `split_message()`; `format_error_message()`; `encode_discord_image()` (async, aiohttp; PIL converts everything — including animated GIF first frames — to JPEG); `encode_video_frames()` (ffprobe duration + `VIDEO_FRAMES` ffmpeg seeks in parallel, evenly spread start→~95%, each frame → base64 JPEG; falls back to first frame if duration unprobeable, empty list on total failure); `SUPPORTED_DOC_EXTENSIONS` frozenset.
 - **`chatbotfunc/personalitymanager.py`** — `PersonalityManager(env_path)`: `data/personalities.json` is the source of truth; auto-migrates from `.env` on first run; `get_active()` / `set_active()`; `get_channel_personality()` / `set_channel_personality()` / `clear_channel_personality()` with in-memory pin cache (invalidated on write).
 - **`chatbotfunc/profiles.py`** — `get_user_context(user_id, display_name) -> str | None`: reads `data/user_profiles.json`, returns formatted fact string for system prompt injection. `extract_and_update(user_id, display_name, user_msg, bot_msg, model)`: async background task; sends extraction prompt to LLM with a strict JSON-schema `response_format` (`{"facts": [...]}`), merges new facts into profile file; truncated (`finish_reason=length`) responses are logged and dropped.
+- **`chatbotfunc/image_source.py`** — the only place that decides what a transform edits: `read_attachment()` for an attached image, else `last_channel_image(channel)`, which scans the last 200 messages for the newest usable image from anyone. Stateless on purpose; don't add per-user or model-chosen sources. In chat, a captioned image attachment is offered `transform_image` through `analyze_image(tools=...)`.
+- **`chatbotfunc/lifecycle.py`** — `run_together(bot, token, server)`: runs bot + web panel and closes both on SIGTERM/SIGINT. `PanelServer` stops uvicorn from claiming those signals.
+- **`chatbotfunc/jsonstore.py`** — `write_json(path, data)`: atomic write; use it for every `data/*.json` store.
 - **`chatbotfunc/reminders.py`** — reminder store (`data/reminders.json`), `parse_duration`/`format_duration`, `reminder_loop(bot)`: polls every `REMINDER_CHECK_SECONDS`, delivers due reminders in the channel personality (plain fallback on LLM failure), owns lateness if delivered >2 min late. Commands in `cogs/reminders.py`.
 - **`chatbotfunc/morning_paper.py`** — `morning_paper_loop(bot)`: daily in-character recap per channel in `MORNING_PAPER_CHANNEL_IDS`; last-24h history + ongoing-threads context → LLM; skips quiet days; `data/morning_paper_state.json` prevents double posts.
 - **`chatbotfunc/safearr_report.py`** — `safearr_report_loop(bot)`: once a day reads SafeArr `GET /api/pending` and posts the review backlog per show, stuck files, broken hardlinks and adopt candidates to `SAFEARR_REPORT_CHANNEL_ID`; nothing on all-clear days. `safearr_alert_loop(bot)`: every `SAFEARR_ALERT_MINUTES`, one message per newly stuck file. `format_report()` / `new_stuck_alerts()` are the pure parts. Never posts screenshots.
@@ -233,7 +234,7 @@ Most commands use `@bridge.bridge_command()`. Exceptions:
 - **`deploy/bot-ssh-gate.sh`** — `authorized_keys` forced command installed on Linux game hosts. Only runs the exact remote-command shapes the bot sends (`DockerComposeGameServer`'s compose/inspect/write/rm, the Minecraft watcher's `docker logs -f`, the deploy flow's `ss -tuln`), restricted to allowlisted compose dirs and `DEPLOY_BASE_DIR/<instance>`; everything else is refused and logged. **Any new remote command shape must be added here too** — `tests/test_ssh_gate.py` generates commands from the real `DockerComposeGameServer`, so a drift there fails the test. The container mounts a bot-only `./ssh` (gitignored), not `~/.ssh`; setup in README "Scoped SSH access".
 - **`deploy/bot-ssh-gate-systemd.sh`** — companion gate for the desktop PC (installed at `~/.local/bin/bot-ssh-gate-systemd`, unit names as args in the `authorized_keys` line): only `systemctl --user start|stop|is-active <listed unit>`. `tests/test_ssh_gate_systemd.py` generates its allowed commands from the real `RemoteUserService`. Unit file: `deploy/minecraft-modded.service` (no `[Install]` — on-demand only; needs linger).
 - **`scripts/prod-env.sh`** — `show|set|unset KEY[=VALUE]` against the deployed `.env` on local1 over SSH: timestamped backup, in-place replace (duplicates dropped), `docker compose up -d`, then prints the container's resulting values with secret-looking keys masked. Values travel base64-encoded to a fixed remote Python program, never through a remote shell. Use this (not ad-hoc ssh) for production config changes.
-- **`funfunc/`** — `image_search.py` (Google CSE), `web_search.py` (Tavily, used by `google_search` AI tool), `sandwich.py`.
+- **`funfunc/`** — `image_search.py` (Tavily images, `!image`), `web_search.py` (Tavily, used by `google_search` AI tool), `sandwich.py`.
 - **`webpanel/`** — browser admin panel, runs in-process with the bot (see README "Web Panel" for setup/usage). `app.py` (FastAPI factory, session middleware), `auth.py` (single-admin login, `require_login` dependency, in-memory per-IP lockout after 5 failed logins in 15 min), `routes_servers.py` (dashboard for fixed servers, wraps the same `gamefunc/` classes cogs use; Minecraft rows append the proxy's online state; Modded and Dragonwilds rows have no redeploy), `routes_deploy.py` (template catalog, deploy/manage/delete instances), `templates_catalog.py` (curated templates + `render_compose_yaml`), `store.py` (`data/deployed_servers.json`), `templates/`+`static/` (Jinja2 + htmx, no JS build step).
 
 ### Shared State
@@ -242,13 +243,12 @@ All mutable state on the bot object, accessible from any Cog via `self.bot`:
 
 - `bot.chatgpt_behaviour` — active personality descriptor string
 - `bot.active_games` — `dict[channel_id, bool]` gates message handling during games
-- `bot.channel_image_state` — `dict[channel_id, {"last_generated": bytes|None, "last_transformed": bytes|None}]`; `last_transformed` preferred for chaining
 - `bot.personality_manager` — `PersonalityManager` instance
 
 ### Message Flow
 
 `on_message` in `ChatCog`:
-1. Early return if author is bot, message starts with `!`, or channel has active game
+1. Early return if author is any bot, message starts with `!`, or channel has active game
 2. `_enqueue(channel_id, lambda: _handle_message(message))` — pushes callable onto per-channel queue; starts worker task if none running
 3. Worker drains queue sequentially via `await coro_fn()` — one at a time per channel
 
@@ -264,22 +264,21 @@ All mutable state on the bot object, accessible from any Cog via `self.bot`:
    d. Apply `MAX_CONTEXT_TOKENS` trim if set (tail of `rag_msgs` first, then `rag_docs`)
    e. Log estimated token count at DEBUG
    f. Fetch user profile: `get_user_context(author.id, author.display_name)` and ongoing-threads context: `get_debate_context(channel.id)`
-   g. Build tools list: `[_GENERATE_TOOL, _SEARCH_TOOL, _SUGGEST_TOOL]` + `_TRANSFORM_TOOL` if channel has prior image
+   g. Build tools list: `[_GENERATE_TOOL, _TRANSFORM_TOOL, _SEARCH_TOOL, _SUGGEST_TOOL]`
    h. Call `generate_gpt_response(history, personality, rag_context, user_context, debate_context, tools, auto_resolve={google_search, suggest_activity})`
    i. `google_search` and `suggest_activity` auto-resolved internally; only image tool calls returned
-   j. Handle `generate_image` / `transform_image` tool calls, post as `discord.File`, update `channel_image_state`
+   j. Handle `generate_image` / `transform_image` tool calls, post as `discord.File`. Transforms take the channel's newest image (`last_channel_image`)
    k. Send text response in chunks, store to RAG with `context_snippet=message.content[:200]`, then `mark_surfaced(channel.id, gpt_response)` to stamp any referenced threads
    l. `asyncio.create_task(extract_and_update(...))` — background profile extraction, never blocks
 
-`on_reaction_add`: enqueues `_handle_reaction` through the same queue. `_handle_reaction` mirrors the text path (history cutoff, decay RAG, user profile, full tool set) and stores its response to RAG.
+`on_reaction_add` (humans only, `CHANNEL_IDS` channels only): enqueues `_handle_reaction` through the same queue. `_handle_reaction` mirrors the text path (history cutoff, decay RAG, user profile, full tool set) and stores its response to RAG.
 
 ### Bot Commands Reference
 
 | Prefix | Slash | Description |
 |---|---|---|
 | `!generate [--landscape\|--portrait\|--square] <prompt>` | `/generate [aspect]` | Generate an image (current image model and default size — `/model`) |
-| `!transform <instructions>` | `/transform` | Transform an attached image |
-| `!transform last <instructions>` | `/transform use_last:True` | Transform the most recent image in this channel |
+| `!transform <instructions>` | `/transform` | Edit the attached image, or the last image in the channel if none is attached |
 | `!image <query>` | `/image` | Search and display an image with AI description |
 | `!change [n]` | `/personality change` | Switch to personality #n or random |
 | `!new <descriptor>` | `/personality new` | Add a new personality descriptor |

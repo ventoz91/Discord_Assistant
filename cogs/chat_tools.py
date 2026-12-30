@@ -4,11 +4,15 @@ GENERATE/TRANSFORM/RESTART are returned to the caller for handling;
 SEARCH and SUGGEST are auto-resolved inside generate_gpt_response.
 """
 
+import json
+import logging
 import os
 import random
 
 from funfunc.web_search import web_search
 from ragfunc.memory import async_retrieve
+
+logger = logging.getLogger("bot.chat")
 
 GENERATE_TOOL = {
     "type": "function",
@@ -34,11 +38,11 @@ TRANSFORM_TOOL = {
     "type": "function",
     "function": {
         "name": "transform_image",
-        "description": "Transform or modify the most recent image in this channel. Use this when the user asks to change, edit, modify, or transform the current or last image.",
+        "description": "Edit an existing image and post the result. The source image is picked automatically (the one attached to the user's message, otherwise the latest image in the channel), so never ask which image. Use this instead of generate_image whenever the user asks to change, edit, or transform an image.",
         "parameters": {
             "type": "object",
             "properties": {
-                "instructions": {"type": "string", "description": "Instructions describing how to transform the image"}
+                "instructions": {"type": "string", "description": "The change the user asked for, in their terms. Don't describe the source image or guess what it shows."}
             },
             "required": ["instructions"]
         }
@@ -91,12 +95,25 @@ BOT_SUGGESTIONS = [
     ("play Tic-Tac-Toe",            "use !game X or !game O or /game"),
     ("explore the ASCII dungeon",   "use !adventure or /adventure — 8-directional roguelike"),
     ("generate an AI image",        "use !generate <prompt> or /generate"),
-    ("transform an existing image", "post an image then use !transform or /transform"),
+    ("transform an existing image", "use !transform <change> or /transform — works on the last image posted"),
     ("make a random sandwich",      "use !sandwich or /sandwich — comes with an AI photo"),
     ("simulate a debate",           "use !simulate <topic> or /simulate — pick two personalities to argue"),
     ("search the web",              "just ask me to look something up — I have a search tool"),
     ("change my personality",       "use !change or /personality change"),
 ]
+
+
+def tool_args(tool_call) -> dict:
+    """Parsed arguments of a tool call; {} if the model produced broken JSON
+    (e.g. cut off by the token cap)."""
+    try:
+        args = json.loads(tool_call.function.arguments)
+    except (TypeError, ValueError):
+        args = None
+    if not isinstance(args, dict):
+        logger.warning("unusable arguments for tool %s", tool_call.function.name)
+        return {}
+    return args
 
 
 async def execute_search(args: dict) -> str:

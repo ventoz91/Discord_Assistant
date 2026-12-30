@@ -27,13 +27,26 @@ _COORD_PATTERNS = [
     (re.compile(r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)'),                        False),  # x z
 ]
 
-_DEATH_KEYWORDS = (
+# What follows the player's name in a vanilla death message.
+_DEATH_PHRASES = (
     'was slain', 'was shot', 'was fireballed', 'was killed', 'was pummeled',
-    'fell from', 'fell off', 'fell out of', 'fell into',
-    'drowned', 'burned to death', 'went up in flames', 'blew up',
-    'hit the ground', ' died', 'suffocated',
-    'was squished', 'was pricked', 'starved to death', 'withered away',
-    'experienced kinetic energy', 'froze to death', 'was struck by lightning',
+    'was squished', 'was squashed', 'was pricked', 'was struck by lightning',
+    'was stung to death', 'was poked to death', 'was impaled', 'was skewered',
+    'was blown up', 'was burned to a crisp', 'was burnt to a crisp', 'was frozen to death',
+    'was obliterated', 'was roasted in dragon', 'was smashed by', 'was doomed to fall',
+    'was too soft for this world', 'fell from', 'fell off', 'fell out of', 'fell into',
+    'fell while', 'fell too far', 'drowned', 'burned to death', 'went up in flames',
+    'went off with a bang', 'blew up', 'hit the ground', 'died', 'suffocated',
+    'starved to death', 'withered away', 'experienced kinetic energy', 'froze to death',
+    'walked into a cactus', 'walked into fire', 'walked into the danger zone', 'walked into danger zone',
+    'tried to swim in lava', 'discovered the floor was lava', 'left the confines of this world',
+    "didn't want to live",
+)
+# "<player> <phrase>" from the very start of the message, so chat ("<Bob> my dog
+# died"), /say, /me and mod output can't match. The optional leading "." is
+# Floodgate's prefix for Bedrock players.
+_PLAYER_DEATH_RE = re.compile(
+    r"\.?\w{2,16} (?:" + "|".join(re.escape(p) for p in _DEATH_PHRASES) + r")\b"
 )
 
 # Named mobs (villagers, tamed pets, name-tagged mobs) get their deaths logged as
@@ -79,10 +92,7 @@ def _classify(line: str) -> str | None:
     message = m_info.group(1).strip()
     if _ENTITY_DEATH_RE.search(message):
         return None
-    for kw in _DEATH_KEYWORDS:
-        if kw in message:
-            return message
-    return None
+    return message if _PLAYER_DEATH_RE.match(message) else None
 
 
 class MinecraftEventWatcher:
@@ -189,7 +199,7 @@ class MinecraftEventWatcher:
             return
 
         # Extract player name — first word of every Minecraft death message
-        m = re.match(r'(\w+)\s', event)
+        m = re.match(r'(\.?\w+)\s', event)
         player = m.group(1) if m else None
 
         coords_str = ''

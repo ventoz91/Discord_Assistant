@@ -7,6 +7,7 @@ from chatbotfunc.reminders import (
     parse_duration, format_duration, add_reminder, list_reminders,
     cancel_reminder, reminder_loop,
 )
+from chatbotfunc.utils import split_message
 
 logger = logging.getLogger("bot.reminders")
 
@@ -52,7 +53,8 @@ class RemindersCog(commands.Cog):
             f"#{r['id']} — \"{r['text']}\" in {format_duration(max(r['due_ts'] - now, 0))}"
             for r in pending
         ]
-        await ctx.respond("**Your reminders:**\n" + "\n".join(lines))
+        for chunk in split_message("**Your reminders:**\n" + "\n".join(lines)):
+            await ctx.respond(chunk)
 
     @bridge.bridge_command(name="unremind", description="Cancel one of your reminders by number")
     async def unremind(self, ctx, reminder_id: int):

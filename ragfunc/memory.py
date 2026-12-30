@@ -15,9 +15,11 @@ _DB_PATH = os.path.join(os.path.dirname(__file__), '..', 'data', 'chroma')
 # How many chunks to retrieve per query
 RETRIEVAL_K = 5
 
-# Maximum characters per document chunk
-CHUNK_SIZE = 3000
-CHUNK_OVERLAP = 300
+# Maximum characters per document chunk. The embedding model (MiniLM) only reads
+# the first 256 tokens, roughly 1000 characters; anything past that is stored but
+# can't be found by search.
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 150
 
 # DISTANCE_THRESHOLD, MESSAGE_TTL_DAYS, RAG_DECAY_HALFLIFE_DAYS are read from
 # .env at call time (see below) rather than cached here, so live edits apply
@@ -85,6 +87,8 @@ def _chunk_text(text: str) -> list[str]:
             if boundary > start + CHUNK_SIZE // 2:
                 end = boundary + 1
         chunks.append(text[start:end].strip())
+        if end >= len(text):
+            break
         start = end - CHUNK_OVERLAP
     return [c for c in chunks if c]
 
@@ -143,7 +147,7 @@ class ChannelMemory:
             logger.exception("store_message failed")
 
     def store_document(self, text: str, source: str = "upload"):
-        """Chunk and store a document. Returns number of chunks stored."""
+        """Chunk and store a document. Returns number of chunks stored (0 on failure)."""
         chunks = _chunk_text(text)
         ids, docs, metas = [], [], []
         base_ts = int(time.time() * 1000)
@@ -156,6 +160,7 @@ class ChannelMemory:
                 self._col.upsert(ids=ids, documents=docs, metadatas=metas)
             except Exception:
                 logger.exception("store_document failed")
+                return 0
         return len(chunks)
 
     # ── Reading ───────────────────────────────────────────────────────────────
@@ -276,13 +281,15 @@ class ChannelMemory:
             logger.exception("clear_all failed")
 
     def get_expiring(self, before_ts: int) -> tuple[list[str], list[str]]:
-        """Return (ids, docs) of message-type entries stored before before_ts."""
+        """Return (ids, docs) of message-type entries stored before before_ts, oldest first."""
         try:
             results = self._col.get(
                 where={"$and": [{"type": "message"}, {"ts": {"$lt": int(before_ts)}}]},
-                include=["documents"],
+                include=["documents", "metadatas"],
             )
-            return results.get("ids", []), results.get("documents", [])
+            rows = sorted(zip(results["ids"], results["documents"], results["metadatas"]),
+                          key=lambda row: row[2].get("ts", 0))
+            return [r[0] for r in rows], [r[1] for r in rows]
         except Exception:
             logger.exception("get_expiring failed")
             return [], []

@@ -14,6 +14,10 @@ from chatbotfunc.usage import record_chat
 
 logger = logging.getLogger("bot.utils")
 
+# Chat calls use the SDK's default client, whose own default is 10 minutes per
+# attempt; a hung call blocks that channel's queue the whole time.
+openai.timeout = 120
+
 SUPPORTED_DOC_EXTENSIONS = frozenset({
     '.txt', '.py', '.md', '.js', '.ts', '.jsx', '.tsx',
     '.json', '.csv', '.yaml', '.yml', '.html', '.css',

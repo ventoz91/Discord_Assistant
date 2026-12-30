@@ -200,10 +200,11 @@ class RAGCog(commands.Cog):
             await ctx.respond(f"I haven't stored any facts about you yet, {ctx.author.display_name}.")
             return
         listing = "\n".join(f"{i}. {fact}" for i, fact in enumerate(facts, 1))
-        await ctx.respond(
+        for chunk in split_message(
             f"**What I remember about {ctx.author.display_name}:**\n{listing}\n"
             f"-# Remove one with `!forget <number>`, or everything with `!forget all`."
-        )
+        ):
+            await ctx.respond(chunk)
 
     @bridge.bridge_command(name="forget", description="Delete a stored fact about you: a number from !whoami, or 'all'")
     async def forget(self, ctx, target: str):

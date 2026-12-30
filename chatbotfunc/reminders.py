@@ -11,11 +11,20 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+
+from chatbotfunc.jsonstore import write_json
 
 logger = logging.getLogger("bot.reminders")
 
 _REMINDERS_PATH = os.path.join("data", "reminders.json")
+
+# Commands and the delivery loop write from different worker threads.
+_LOCK = threading.Lock()
+
+_RETRY_SECONDS = 300
+_MAX_ATTEMPTS = 5
 
 _DURATION_RE = re.compile(r"(\d+)\s*([smhdw])", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -51,26 +60,25 @@ def _load() -> dict:
 
 
 def _save(data: dict):
-    os.makedirs("data", exist_ok=True)
-    with open(_REMINDERS_PATH, "w") as f:
-        json.dump(data, f, indent=2)
+    write_json(_REMINDERS_PATH, data)
 
 
 def add_reminder(channel_id: int, user_id: int, user_name: str, delay_seconds: int, text: str) -> dict:
-    data = _load()
-    reminder = {
-        "id": data["next_id"],
-        "channel_id": channel_id,
-        "user_id": user_id,
-        "user_name": user_name,
-        "text": text,
-        "created_ts": int(time.time()),
-        "due_ts": int(time.time()) + delay_seconds,
-    }
-    data["next_id"] += 1
-    data["reminders"].append(reminder)
-    _save(data)
-    return reminder
+    with _LOCK:
+        data = _load()
+        reminder = {
+            "id": data["next_id"],
+            "channel_id": channel_id,
+            "user_id": user_id,
+            "user_name": user_name,
+            "text": text,
+            "created_ts": int(time.time()),
+            "due_ts": int(time.time()) + delay_seconds,
+        }
+        data["next_id"] += 1
+        data["reminders"].append(reminder)
+        _save(data)
+        return reminder
 
 
 def list_reminders(user_id: int = None) -> list[dict]:
@@ -83,31 +91,49 @@ def list_reminders(user_id: int = None) -> list[dict]:
 
 def cancel_reminder(reminder_id: int, user_id: int) -> dict | None:
     """Cancel a reminder by id — only its owner may. Returns the cancelled entry."""
-    data = _load()
-    for i, r in enumerate(data["reminders"]):
-        if r["id"] == reminder_id and r["user_id"] == user_id:
-            data["reminders"].pop(i)
-            _save(data)
-            return r
-    return None
+    with _LOCK:
+        data = _load()
+        for i, r in enumerate(data["reminders"]):
+            if r["id"] == reminder_id and r["user_id"] == user_id:
+                data["reminders"].pop(i)
+                _save(data)
+                return r
+        return None
 
 
 def pop_due(now: int = None) -> list[dict]:
     """Remove and return all reminders whose due time has passed."""
     now = now or int(time.time())
-    data = _load()
-    due = [r for r in data["reminders"] if r["due_ts"] <= now]
-    if due:
-        data["reminders"] = [r for r in data["reminders"] if r["due_ts"] > now]
+    with _LOCK:
+        data = _load()
+        due = [r for r in data["reminders"] if r.get("retry_ts", r["due_ts"]) <= now]
+        if due:
+            data["reminders"] = [r for r in data["reminders"] if r not in due]
+            _save(data)
+        return due
+
+
+def requeue(reminder: dict) -> bool:
+    """Put an undelivered reminder back for another try. False once it has
+    used up its attempts."""
+    attempts = reminder.get("attempts", 0) + 1
+    if attempts >= _MAX_ATTEMPTS:
+        return False
+    with _LOCK:
+        data = _load()
+        data["reminders"].append(
+            {**reminder, "attempts": attempts, "retry_ts": int(time.time()) + _RETRY_SECONDS})
         _save(data)
-    return due
+    return True
 
 
-async def _deliver(bot, reminder: dict):
+async def _deliver(bot, reminder: dict) -> bool:
+    """Returns False if the message couldn't be posted."""
     channel = bot.get_channel(reminder["channel_id"])
     if channel is None:
-        logger.warning("reminder %d: channel %d not found, dropping", reminder["id"], reminder["channel_id"])
-        return
+        logger.warning("reminder %d: channel %d not found", reminder["id"], reminder["channel_id"])
+        return False
+    from chatbotfunc.utils import split_message
     mention = f"<@{reminder['user_id']}>"
     fallback = f"{mention} ⏰ **Reminder:** {reminder['text']}"
 
@@ -129,7 +155,8 @@ async def _deliver(bot, reminder: dict):
             f"Address them as {mention}."
         )
         text = await generate_gpt_response(
-            [{"role": "user", "content": prompt}], personality, usage_tag="reminders"
+            [{"role": "user", "content": prompt}], personality, usage_tag="reminders",
+            raise_errors=True,
         )
         if not text:
             text = fallback
@@ -139,9 +166,12 @@ async def _deliver(bot, reminder: dict):
         logger.exception("in-character reminder delivery failed, using fallback")
         text = fallback
     try:
-        await channel.send(text)
+        for chunk in split_message(text):
+            await channel.send(chunk)
+        return True
     except Exception:
         logger.exception("reminder %d: send failed", reminder["id"])
+        return False
 
 
 async def reminder_loop(bot):
@@ -153,6 +183,7 @@ async def reminder_loop(bot):
         try:
             due = await asyncio.to_thread(pop_due)
             for reminder in due:
-                await _deliver(bot, reminder)
+                if not await _deliver(bot, reminder) and not await asyncio.to_thread(requeue, reminder):
+                    logger.error("reminder %d dropped after %d failed attempts", reminder["id"], _MAX_ATTEMPTS)
         except Exception:
             logger.exception("reminder loop error")

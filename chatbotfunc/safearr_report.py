@@ -24,6 +24,7 @@ import time
 
 import aiohttp
 
+from chatbotfunc.jsonstore import write_json
 from chatbotfunc.morning_paper import should_post
 
 logger = logging.getLogger("bot.safearr_report")
@@ -41,9 +42,7 @@ def _load_state(path: str = _STATE_PATH) -> dict:
 
 
 def _save_state(state: dict, path: str = _STATE_PATH):
-    os.makedirs("data", exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(state, f, indent=2)
+    write_json(path, state)
 
 
 def _fmt_age(seconds: float) -> str:

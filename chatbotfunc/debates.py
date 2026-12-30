@@ -4,11 +4,18 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+
+from chatbotfunc.jsonstore import write_json
 
 logger = logging.getLogger("bot.debates")
 
 _DEBATES_PATH = os.path.join("data", "debates.json")
+
+
+# mark_surfaced runs in worker threads while a scan may be saving.
+_LOCK = threading.Lock()
 
 
 def _load() -> dict:
@@ -19,9 +26,7 @@ def _load() -> dict:
 
 
 def _save(data: dict):
-    os.makedirs("data", exist_ok=True)
-    with open(_DEBATES_PATH, "w") as f:
-        json.dump(data, f, indent=2)
+    write_json(_DEBATES_PATH, data)
 
 
 def get_debate_context(channel_id: int) -> str | None:
@@ -66,22 +71,23 @@ def mark_surfaced(channel_id: int, response_text: str):
     """
     if not response_text:
         return
-    data = _load()
-    ch_key = str(channel_id)
-    entries = data.get(ch_key, {}).get("entries", [])
-    if not entries:
-        return
+    with _LOCK:
+        data = _load()
+        ch_key = str(channel_id)
+        entries = data.get(ch_key, {}).get("entries", [])
+        if not entries:
+            return
 
-    lowered = response_text.lower()
-    changed = False
-    for e in entries:
-        topic_words = [w for w in re.findall(r"\w+", e.get("topic", "").lower()) if len(w) > 3]
-        if topic_words and all(w in lowered for w in topic_words):
-            e["last_surfaced_ts"] = int(time.time())
-            changed = True
+        lowered = response_text.lower()
+        changed = False
+        for e in entries:
+            topic_words = [w for w in re.findall(r"\w+", e.get("topic", "").lower()) if len(w) > 3]
+            if topic_words and all(w in lowered for w in topic_words):
+                e["last_surfaced_ts"] = int(time.time())
+                changed = True
 
-    if changed:
-        _save(data)
+        if changed:
+            _save(data)
 
 
 _EXTRACTION_PROMPT = """You're analyzing a chunk of Discord chat to track ONGOING DEBATES and RUNNING JOKES — \
@@ -139,6 +145,70 @@ _ACTIONS_FORMAT = {
 }
 
 
+def _apply_actions(channel_id: int, actions: list, now: int):
+    """Apply extracted actions to the current on-disk state. Reloads rather than
+    reusing the pre-LLM snapshot, so a mark_surfaced in between isn't lost."""
+    with _LOCK:
+        data = _load()
+        ch_data = data.setdefault(str(channel_id), {"entries": [], "last_scan_ts": 0, "next_id": 1})
+        entries = ch_data["entries"]
+        by_id = {e["id"]: e for e in entries}
+        changed = False
+        for act in actions:
+            if not isinstance(act, dict):
+                continue
+            kind = act.get("action")
+
+            if kind == "new":
+                topic = (act.get("topic") or "").strip()
+                if not topic:
+                    continue
+                entry_type = act.get("type") if act.get("type") in ("unresolved_debate", "running_joke") else "unresolved_debate"
+                entry = {
+                    "id": ch_data["next_id"],
+                    "topic": topic,
+                    "summary": (act.get("summary") or "").strip(),
+                    "type": entry_type,
+                    "participants": [p for p in (act.get("participants") or []) if isinstance(p, str)][:6],
+                    "first_seen_ts": now,
+                    "last_mentioned_ts": now,
+                    "last_surfaced_ts": 0,
+                    "resolved": False,
+                }
+                ch_data["next_id"] += 1
+                entries.append(entry)
+                by_id[entry["id"]] = entry
+                changed = True
+
+            elif kind in ("update", "resolve"):
+                try:
+                    aid = int(act.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                entry = by_id.get(aid)
+                if not entry:
+                    continue
+                if kind == "update":
+                    if act.get("summary"):
+                        entry["summary"] = act["summary"].strip()
+                    entry["last_mentioned_ts"] = now
+                else:
+                    entry["resolved"] = True
+                changed = True
+
+        max_entries = int(os.getenv("DEBATE_MAX_PER_CHANNEL", "15"))
+        if len(entries) > max_entries:
+            entries.sort(key=lambda e: (not e["resolved"], e["last_mentioned_ts"]), reverse=True)
+            del entries[max_entries:]
+            changed = True
+
+        ch_data["entries"] = entries
+        ch_data["last_scan_ts"] = now
+        _save(data)
+        if changed:
+            logger.info("channel %d: debate tracker updated (%d entries)", channel_id, len(entries))
+
+
 async def scan_channel(bot, channel_id: int, model: str):
     """Scan recent channel history for new/updated/resolved debates and running jokes."""
     from chatbotfunc.utils import async_chat_completion
@@ -163,8 +233,7 @@ async def scan_channel(bot, channel_id: int, model: str):
 
     now = int(time.time())
     if len(lines) < min_messages:
-        ch_data["last_scan_ts"] = now
-        await asyncio.to_thread(_save, data)
+        await asyncio.to_thread(_apply_actions, channel_id, [], now)
         return
 
     max_input = int(os.getenv("DEBATE_SCAN_MAX_INPUT_CHARS", "12000"))
@@ -197,61 +266,7 @@ async def scan_channel(bot, channel_id: int, model: str):
         logger.exception("debate scan failed for channel %d", channel_id)
         return
 
-    by_id = {e["id"]: e for e in entries}
-    changed = False
-    for act in actions:
-        if not isinstance(act, dict):
-            continue
-        kind = act.get("action")
-
-        if kind == "new":
-            topic = (act.get("topic") or "").strip()
-            if not topic:
-                continue
-            entry_type = act.get("type") if act.get("type") in ("unresolved_debate", "running_joke") else "unresolved_debate"
-            entry = {
-                "id": ch_data["next_id"],
-                "topic": topic,
-                "summary": (act.get("summary") or "").strip(),
-                "type": entry_type,
-                "participants": [p for p in (act.get("participants") or []) if isinstance(p, str)][:6],
-                "first_seen_ts": now,
-                "last_mentioned_ts": now,
-                "last_surfaced_ts": 0,
-                "resolved": False,
-            }
-            ch_data["next_id"] += 1
-            entries.append(entry)
-            by_id[entry["id"]] = entry
-            changed = True
-
-        elif kind in ("update", "resolve"):
-            try:
-                aid = int(act.get("id"))
-            except (TypeError, ValueError):
-                continue
-            entry = by_id.get(aid)
-            if not entry:
-                continue
-            if kind == "update":
-                if act.get("summary"):
-                    entry["summary"] = act["summary"].strip()
-                entry["last_mentioned_ts"] = now
-            else:
-                entry["resolved"] = True
-            changed = True
-
-    max_entries = int(os.getenv("DEBATE_MAX_PER_CHANNEL", "15"))
-    if len(entries) > max_entries:
-        entries.sort(key=lambda e: (not e["resolved"], e["last_mentioned_ts"]), reverse=True)
-        del entries[max_entries:]
-        changed = True
-
-    ch_data["entries"] = entries
-    ch_data["last_scan_ts"] = now
-    await asyncio.to_thread(_save, data)
-    if changed:
-        logger.info("channel %d: debate tracker updated (%d entries)", channel_id, len(entries))
+    await asyncio.to_thread(_apply_actions, channel_id, actions, now)
 
 
 async def debate_scanner_loop(bot, model: str):

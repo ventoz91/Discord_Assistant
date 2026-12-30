@@ -29,17 +29,18 @@ CHAT_CHOICES = [
     ("gpt-5.4",    "Previous generation · a bit pricier than sol"),
 ]
 IMAGE_CHOICES = [
-    ("gpt-image-1-mini",    "Cheapest · ~1¢ per image"),
-    ("gpt-image-2.5-flare", "Newest · ~2¢ per image"),
-    ("gpt-image-1",         "Original · ~4¢ per image"),
+    ("gpt-image-2.5-flare", "~2¢ per image"),
 ]
+# Shut down by OpenAI (Oct 23 and Dec 1, 2026). An IMAGE_MODEL still naming one
+# of these is ignored, since every request to it would fail.
+_RETIRED_MODELS = {"gpt-image-1", "gpt-image-1-mini"}
 SIZE_CHOICES = [
     ("1024x1024", "Square"),
-    ("1536x1024", "Landscape · ~1.5× cost on gpt-image-1/mini"),
-    ("1024x1536", "Portrait · ~1.5× cost on gpt-image-1/mini"),
+    ("1536x1024", "Landscape"),
+    ("1024x1536", "Portrait"),
     ("auto",      "Model picks the shape from the prompt"),
 ]
-# No "high": ~4× medium's cost on gpt-image-1/mini. .env can still set it.
+# No "high": it costs several times what medium does. .env can still set it.
 QUALITY_CHOICES = [
     ("low",    "Cheapest · a fraction of medium's cost"),
     ("medium", "Balanced · the usual setting"),
@@ -51,7 +52,7 @@ _CHOICES = {"chat": CHAT_CHOICES, "image": IMAGE_CHOICES, "size": SIZE_CHOICES,
             "quality": QUALITY_CHOICES}
 _ENV = {
     "chat": ("MODEL_CHAT", "gpt-6-sol"),
-    "image": ("IMAGE_MODEL", "gpt-image-1"),
+    "image": ("IMAGE_MODEL", "gpt-image-2.5-flare"),
     "size": ("IMAGE_SIZE", "1024x1024"),
     "quality": ("IMAGE_QUALITY", "medium"),
 }
@@ -67,7 +68,8 @@ def _load() -> dict:
 
 def env_default(kind: str) -> str:
     key, fallback = _ENV[kind]
-    return os.getenv(key, "").strip() or fallback
+    value = os.getenv(key, "").strip()
+    return fallback if not value or value in _RETIRED_MODELS else value
 
 
 def override(kind: str) -> dict | None:

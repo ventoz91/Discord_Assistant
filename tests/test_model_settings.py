@@ -20,7 +20,7 @@ def store(tmp_path, monkeypatch):
 
 def test_defaults_come_from_env():
     assert ms.get_chat_model() == "gpt-6-sol"
-    assert ms.get_image_model() == "gpt-image-1"  # built-in fallback
+    assert ms.get_image_model() == "gpt-image-2.5-flare"  # built-in fallback
 
 
 def test_override_wins_and_persists(store):
@@ -28,13 +28,18 @@ def test_override_wins_and_persists(store):
     assert ms.get_chat_model() == "gpt-6-luna"
     saved = json.loads(store.read_text())
     assert saved["chat"]["model"] == "gpt-6-luna" and saved["chat"]["set_by"] == "Knova"
-    assert ms.get_image_model() == "gpt-image-1"  # other kind untouched
+    assert ms.get_image_model() == "gpt-image-2.5-flare"  # other kind untouched
 
 
 def test_clear_returns_to_env_default():
-    ms.set_model("image", "gpt-image-1-mini", "Knova")
-    ms.set_model("image", None, "Knova")
-    assert ms.get_image_model() == "gpt-image-1"
+    ms.set_model("chat", "gpt-6-luna", "Knova")
+    ms.set_model("chat", None, "Knova")
+    assert ms.get_chat_model() == "gpt-6-sol"
+
+
+def test_retired_image_model_in_env_falls_back(monkeypatch):
+    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-1-mini")
+    assert ms.get_image_model() == "gpt-image-2.5-flare"
 
 
 def test_rejects_models_outside_curated_list():

@@ -1,41 +1,26 @@
-import sys
-import json
-import random
+import logging
 import os
-from googleapiclient.discovery import build
+import random
 
-class Search:
+import aiohttp
 
-    def __init__(self):
-        self.api_key = os.getenv('GOOGLE_API_KEY', '')
-        self.cse_id  = os.getenv('GOOGLE_CSE_ID', '')
+from funfunc.web_search import TAVILY_URL
 
-    def search_google_images(self, query):
-        try:
-            service = build("customsearch", "v1", developerKey=self.api_key)
-            res = service.cse().list(
-                q=query, 
-                cx=self.cse_id,
-                searchType='image',
-                num=10
-            ).execute()
-            return [item['link'] for item in res.get('items', [])]
-        except Exception as e:
-            print(f"Error in search_google_images: {e}", file=sys.stderr)
-            return []
+logger = logging.getLogger("bot.image_search")
 
-def main(query):  # Make sure 'query' is defined as a parameter
-    search_instance = Search()
-    images = search_instance.search_google_images(query)
-    if images:
-        selected_image = random.choice(images)
-        return json.dumps({"image_url": selected_image})
-    else:
-        return json.dumps({"error": "No images found"})
 
-if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        query = ' '.join(sys.argv[1:])
-        print(main(query))
-    else:
-        print("Usage: python image_search.py [search query]")
+async def find_image(query: str) -> str | None:
+    """URL of a random image matching query (Tavily), or None."""
+    api_key = os.getenv("TAVILY_API_KEY", "")
+    if not api_key:
+        logger.warning("image search needs TAVILY_API_KEY")
+        return None
+    payload = {"query": query, "include_images": True, "max_results": 5, "search_depth": "basic"}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        async with session.post(TAVILY_URL, json=payload,
+                                headers={"Authorization": f"Bearer {api_key}"}) as resp:
+            resp.raise_for_status()
+            images = (await resp.json()).get("images") or []
+    urls = [i.get("url") if isinstance(i, dict) else i for i in images]
+    urls = [u for u in urls if u]
+    return random.choice(urls) if urls else None

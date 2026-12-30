@@ -5,6 +5,8 @@ import os
 import threading
 import time
 
+from chatbotfunc.jsonstore import write_json
+
 logger = logging.getLogger("bot.profiles")
 
 _PROFILE_PATH = os.path.join("data", "user_profiles.json")
@@ -24,9 +26,7 @@ def _load() -> dict:
 
 
 def _save(profiles: dict):
-    os.makedirs("data", exist_ok=True)
-    with open(_PROFILE_PATH, "w") as f:
-        json.dump(profiles, f, indent=2)
+    write_json(_PROFILE_PATH, profiles)
 
 
 def get_user_context(user_id: int, display_name: str) -> str | None:

@@ -9,14 +9,15 @@ import io
 import json
 import asyncio
 import base64
-from PIL import Image
+from PIL import Image, ImageOps
 
 logger = logging.getLogger("bot.responses")
 
 openai_api_key = os.getenv("OPENAI_API_KEY")
 if not openai_api_key:
     raise ValueError("OPENAI_API_KEY not set.")
-client = OpenAI(api_key=openai_api_key)
+# The SDK default is 10 minutes per attempt, during which the channel's queue is stuck.
+client = OpenAI(api_key=openai_api_key, timeout=300)
 
 BASE_SYSTEM_PROMPT = """You are an AI assistant living in a Discord server. Your responses are shaped entirely by the personality below — treat it as your identity, not a costume.
 
@@ -35,7 +36,9 @@ UNCERTAINTY: If you don't know something, say so in character rather than fabric
 Personality: {personality}"""
 
 
-async def generate_gpt_response(message_history, chatgpt_behaviour, max_completion_tokens=None, temperature=None, top_p=0.9, rag_context=None, tools=None, auto_resolve=None, user_context=None, debate_context=None, usage_tag="chat"):
+async def generate_gpt_response(message_history, chatgpt_behaviour, max_completion_tokens=None, temperature=None, top_p=0.9, rag_context=None, tools=None, auto_resolve=None, user_context=None, debate_context=None, usage_tag="chat", raise_errors=False):
+    # raise_errors: raise instead of returning an apology string, for callers
+    # that have their own fallback (reminders).
     # auto_resolve: dict[tool_name, async callable(args_dict) -> str]
     # Tools listed here are executed internally; only remaining tool calls are returned to the caller.
     max_tokens = max_completion_tokens or int(os.getenv("MAX_TOKENS", "500"))
@@ -68,6 +71,8 @@ async def generate_gpt_response(message_history, chatgpt_behaviour, max_completi
         response = await async_chat_completion(**kwargs)
 
         if not response.choices:
+            if raise_errors:
+                raise RuntimeError("no choices in response")
             return ("Sorry, I couldn't generate a response.", []) if tools else "Sorry, I couldn't generate a response."
 
         choice = response.choices[0].message
@@ -139,12 +144,15 @@ async def generate_gpt_response(message_history, chatgpt_behaviour, max_completi
                      if not auto_resolve or tc.function.name not in auto_resolve]
         return (content, dispatch + remaining) if tools else content
     except Exception as e:
+        if raise_errors:
+            raise
         logger.exception("generate_gpt_response failed")
         err = f"An error occurred while generating a response. Details: {e}"
         return (err, []) if tools else err
     
 
-async def analyze_image(base64_image: str, instructions: str, message_history: list, chatgpt_behaviour: str, user_context: str = None, usage_tag: str = "vision") -> str:
+async def analyze_image(base64_image: str, instructions: str, message_history: list, chatgpt_behaviour: str, user_context: str = None, usage_tag: str = "vision", tools: list = None):
+    """Returns the reply text, or (text, tool_calls) when tools are offered."""
     system_content = BASE_SYSTEM_PROMPT.format(personality=chatgpt_behaviour)
     if user_context:
         system_content += f"\n\nUSER PROFILE:\n{user_context}"
@@ -164,15 +172,28 @@ async def analyze_image(base64_image: str, instructions: str, message_history: l
             messages=messages,
             max_completion_tokens=int(os.getenv("ANALYZE_MAX_TOKENS", "500")),
             usage_tag=usage_tag,
+            **({"tools": tools} if tools else {}),
         )
         if response.choices:
             if response.usage:
                 logger.debug("analyze_image tokens: %d", response.usage.total_tokens)
-            return response.choices[0].message.content or ""
-        return ""
+            reply = response.choices[0].message
+            text = reply.content or ""
+            return (text, reply.tool_calls or []) if tools else text
     except Exception:
         logger.exception("analyze_image failed")
-        return ""
+    return ("", []) if tools else ""
+
+
+def _prepare_source(image_bytes: bytes) -> tuple[bytes, tuple[int, int]]:
+    """Source image as an upright PNG, capped at 2048px (phone photos turn into
+    tens of MB of PNG otherwise). CPU-heavy, so run it in a thread."""
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGBA")
+    img.thumbnail((2048, 2048))
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return buffer.getvalue(), img.size
+
 
 async def generate_image(prompt, model=None, size=None, quality=None, n=1):
     model = model or get_image_model()
@@ -214,19 +235,16 @@ async def generate_image(prompt, model=None, size=None, quality=None, n=1):
 async def transform_image(image_bytes: bytes, instructions: str, size=None, quality=None):
     quality = quality or get_image_quality()
     try:
-        img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
+        png, dimensions = await asyncio.to_thread(_prepare_source, image_bytes)
         # Keep the source's orientation rather than the default size, so a
         # portrait photo isn't squashed into a landscape frame.
-        size = size or aspect_for(*img.size)
-        png_buffer = io.BytesIO()
-        img.save(png_buffer, format="PNG")
-        png_buffer.seek(0)
+        size = size or aspect_for(*dimensions)
 
         model = get_image_model()
         response = await asyncio.to_thread(
             client.images.edit,
             model=model,
-            image=("image.png", png_buffer, "image/png"),
+            image=("image.png", png, "image/png"),
             prompt=instructions,
             size=size,
             quality=quality,

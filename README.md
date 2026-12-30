@@ -15,7 +15,7 @@ A personal Discord bot with GPT chat, persistent long-term memory, per-user prof
 - **`!missed` / `/missed`** — catch-up summary of everything that happened in a channel since you last spoke there
 - **Reminders** — `!remind <duration> <text>` (compounds like `1h30m`) delivers an in-character reminder later; `!reminders` lists pending ones, `!unremind <id>` cancels one
 - **Image generation** — gpt-image models (switchable with `/model`) via `!generate` / `/generate`, or naturally in conversation ("draw me a crab")
-- **Image transformation** — AI image editing via `!transform` / `/transform`, or naturally in conversation ("make it blue"); transforms chain — each uses the previous result, not the original
+- **Image transformation** — AI image editing via `!transform` / `/transform`, or naturally in conversation ("make it blue"); edits the image you attach, otherwise the last image posted in the channel by anyone
 - **Image/video/sticker analysis** — describes images, short videos (sampled across `VIDEO_FRAMES` frames), stickers, and lone custom emoji shared in chat; search and describe via `!image` / `/image`
 - **Web search** — Tavily-backed tool calling; the bot searches automatically when a question needs current info and incorporates results into its in-character response
 - **Suggest activity** — when asked what to do, the bot randomly recommends a bot feature or a past activity mentioned in the channel's history
@@ -68,10 +68,10 @@ OPENAI_API_KEY=your_openai_api_key
 # Model used for chat completions
 MODEL_CHAT=gpt-6-sol
 
-# Image model for generate/transform (default: gpt-image-1). /model in Discord can
+# Image model for generate/transform (default: gpt-image-2.5-flare). /model in Discord can
 # override this and MODEL_CHAT at runtime (stored in data/model_settings.json);
 # picking "Default" there falls back to these .env values.
-IMAGE_MODEL=gpt-image-1
+IMAGE_MODEL=gpt-image-2.5-flare
 
 # Days of per-feature usage/cost history kept in data/usage.json for /usage.
 USAGE_RETENTION_DAYS=90
@@ -279,21 +279,10 @@ SAFEARR_ALERT_MINUTES=5
 
 
 # ─────────────────────────────────────────────
-# Google Search
-# ─────────────────────────────────────────────
-
-# Google Custom Search API key — used by !image
-GOOGLE_API_KEY=your_google_api_key
-
-# Google Custom Search Engine ID — configure at programmablesearchengine.google.com
-GOOGLE_CSE_ID=your_cse_id
-
-
-# ─────────────────────────────────────────────
 # Web Search (Tavily)
 # ─────────────────────────────────────────────
 
-# Tavily API key — powers the AI web search tool (bot searches automatically in conversation).
+# Tavily API key — powers the AI web search tool (bot searches automatically in conversation) and !image.
 # Free tier available at tavily.com. Leave blank to disable.
 TAVILY_API_KEY=tvly-your_tavily_key
 
@@ -624,8 +613,7 @@ Most commands work as both `!prefix` and `/slash`. Exceptions are noted.
 | Prefix | Slash | Description |
 |---|---|---|
 | `!generate [--landscape\|--portrait\|--square] <prompt>` | `/generate [aspect]` | Generate an image (current image model and default size — see `/model`) |
-| `!transform <instructions>` | `/transform` | Transform an attached image |
-| `!transform last <instructions>` | `/transform use_last:True` | Transform the most recent image in this channel |
+| `!transform <instructions>` | `/transform` | Edit the attached image, or the last image in this channel if none is attached |
 | `!image <query>` | `/image` | Search Google Images and describe the result |
 | *(natural language)* | — | Ask the bot to generate or transform in conversation |
 
@@ -761,7 +749,7 @@ webpanel/                      — browser admin panel; runs in-process with the
   store.py                     — data/deployed_servers.json: metadata for template-deployed instances
   templates/, static/           — Jinja2 HTML + CSS; htmx (CDN) for in-place refresh, no JS build step
 funfunc/
-  image_search.py             — Google Custom Search wrapper
+  image_search.py             — image search via Tavily (!image)
   web_search.py               — Tavily web search (AI google_search tool)
   sandwich.py                 — random sandwich generator
 deploy/
@@ -874,9 +862,10 @@ Deployed instances then appear on the dashboard like any fixed server (start/sto
 
 ## Known Limitations
 
+- **Commands have no permission checks, on purpose** — this bot is built for a private server of trusted friends. Anyone who can use it can start and stop game servers, switch models, clear stored documents, and add or remove personalities (only `!clearall` and the chat-triggered restart are restricted). If you run this code on a public or larger server, add your own checks first.
 - **Modded Minecraft needs the PC on** — it runs on the desktop PC, not the Docker host, so start fails (with a clear message) while that PC is off or asleep. Players connect to it directly, not through the Velocity proxy — Fabric servers need extra mods to sit behind Velocity.
 - **EmuCoach requires OpenSSH Server on the target Windows VM**, set up in advance with key auth for the bot's SSH user (see the `.env` section above for the admin-group nuance). Nothing in the bot can install or configure this remotely.
-- **Image transform state** — `!transform last` and AI-triggered transforms require at least one `!generate` or `!transform` in the current session. Image bytes live in memory and are lost on restart.
+- **Image transform source** — with nothing attached, transforms use the newest image within the channel's last 200 messages. GIF-picker links, stickers and videos don't count.
 - **Scanned PDFs** — `!learn` and file auto-storage extract text via `pypdf`. Image-only/scanned PDFs produce no usable text.
 - **Token estimate** — `MAX_CONTEXT_TOKENS` trimming uses a chars÷4 approximation. Give yourself headroom when setting the cap.
 - **Profile extraction latency** — user profiles are updated in the background after each response. A fact mentioned in message N is available starting from message N+1, not immediately.

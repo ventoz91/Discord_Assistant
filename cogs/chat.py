@@ -7,10 +7,9 @@ import re
 import sys
 import time
 import io
-import json
 import asyncio
 import aiohttp
-from chatbotfunc.utils import fetch_message_history, split_message, format_error_message, encode_discord_image, encode_video_frames, SUPPORTED_DOC_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from chatbotfunc.utils import fetch_message_history, split_message, format_error_message, encode_discord_image, encode_video_frames, SUPPORTED_DOC_EXTENSIONS, VIDEO_EXTENSIONS
 
 logger = logging.getLogger("bot.chat")
 
@@ -65,9 +64,10 @@ from cogs.chat_tools import (
     GENERATE_TOOL as _GENERATE_TOOL, TRANSFORM_TOOL as _TRANSFORM_TOOL,
     SEARCH_TOOL as _SEARCH_TOOL, SUGGEST_TOOL as _SUGGEST_TOOL, RESTART_TOOL as _RESTART_TOOL,
     execute_search as _execute_search, make_suggest_executor as _make_suggest_executor,
-    is_bot_owner as _is_bot_owner,
+    is_bot_owner as _is_bot_owner, tool_args as _tool_args,
 )
 from chatbotfunc.profiles import get_user_context, extract_and_update
+from chatbotfunc.image_source import NO_IMAGE_MESSAGE, is_image, last_channel_image, read_attachment
 from chatbotfunc.model_settings import ASPECTS
 from chatbotfunc.summarizer import summarizer_loop
 from chatbotfunc.debates import get_debate_context, mark_surfaced, debate_scanner_loop
@@ -87,6 +87,10 @@ def _channel_id(env_var: str) -> int | None:
     v = os.getenv(env_var, '').strip()
     return int(v) if v else None
 
+def _allowed_channels() -> set[int]:
+    return {int(cid) for cid in os.getenv("CHANNEL_IDS", "").split(",") if cid.strip()}
+
+
 class ChatCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -94,10 +98,14 @@ class ChatCog(commands.Cog):
         self._channel_workers: dict[int, asyncio.Task] = {}
         self._background_started = False
 
-    async def _analyze_and_reply(self, message, image_url, label, channel_behaviour, url_only_message=False, kind="image") -> bool:
+    async def _analyze_and_reply(self, message, image_url, label, channel_behaviour, url_only_message=False, kind="image",
+                                 attachment=None) -> bool:
         """Vision-analyze an image (or a video's first frame) and send the
         response. Returns True when a reply was sent; False (fall through to
-        the text path) if the media couldn't be fetched/decoded."""
+        the text path) if the media couldn't be fetched/decoded.
+
+        attachment: the attached image, if that's what this is. With a caption
+        it can be transformed ("make this a cat") instead of just commented on."""
         async with _safe_typing(message.channel):
             logger.info("processing %s: %s", kind, label)
             if kind == "video":
@@ -126,16 +134,47 @@ class ChatCog(commands.Cog):
             user_caption = message.content if message.content and not url_only_message else None
             instructions = user_caption or default_prompt
             message_history = await fetch_message_history(message.channel, self.bot)
-            response_text = (await analyze_image(
-                base64_image, instructions, message_history, channel_behaviour
-            ) or "").strip()
+            tool_calls = []
+            if attachment is not None and user_caption:
+                response_text, tool_calls = await analyze_image(
+                    base64_image, instructions, message_history, channel_behaviour, tools=[_TRANSFORM_TOOL]
+                )
+            else:
+                response_text = await analyze_image(
+                    base64_image, instructions, message_history, channel_behaviour
+                )
+            response_text = (response_text or "").strip()
             await _maybe_send_degradation_notice(message.channel)
-            sent_analysis = await message.channel.send(response_text or "Sorry, I couldn't analyze the image.")
-            if response_text:
+            for tc in tool_calls:
+                if tc.function.name == "transform_image":
+                    await self._transform_and_post(
+                        message.channel, _tool_args(tc).get("instructions") or user_caption,
+                        await read_attachment(attachment),
+                    )
+            fallback = "" if tool_calls else "Sorry, I couldn't analyze the image."
+            sent_analysis = None
+            for chunk in split_message(response_text or fallback):
+                sent = await message.channel.send(chunk)
+                sent_analysis = sent_analysis or sent
+            if response_text or tool_calls:
                 await async_store_message(message.channel.id, "user", f"[shared {kind}: {label}] {user_caption or ''}".strip(), message.id,
                                           author=message.author.display_name)
+            if response_text:
                 await async_store_message(message.channel.id, "assistant", f"[{kind} analysis: {label}] {response_text}", sent_analysis.id)
             return True
+
+    async def _transform_and_post(self, channel, instructions: str, image_bytes: bytes | None):
+        """Transform image_bytes and post the result, or say why it didn't work."""
+        if not image_bytes:
+            await channel.send(NO_IMAGE_MESSAGE)
+            return
+        result = await transform_image(image_bytes, instructions)
+        if not isinstance(result, bytes):
+            await channel.send((result or "Something went wrong transforming that image. Try again?")[:2000])
+            return
+        caption = f"Transformed: {instructions[:300]}" + ("…" if len(instructions) > 300 else "")
+        img_msg = await channel.send(caption, file=discord.File(io.BytesIO(result), filename="transformed.png"))
+        await async_store_message(channel.id, "assistant", f"[transformed image: {instructions}]", img_msg.id)
 
     async def _embed_image_source(self, message):
         """Return (image_url, label) from the message's first image-bearing
@@ -162,11 +201,7 @@ class ChatCog(commands.Cog):
             return False
         if self.bot.user in message.mentions:
             return True
-        channel_ids_str = os.getenv("CHANNEL_IDS", "")
-        if not channel_ids_str:
-            return False
-        allowed = [int(cid) for cid in channel_ids_str.split(',') if cid.strip()]
-        if message.channel.id not in allowed:
+        if message.channel.id not in _allowed_channels():
             return False
         human_mentions = [u for u in message.mentions if not u.bot]
         return len(human_mentions) == 0
@@ -249,9 +284,11 @@ class ChatCog(commands.Cog):
     async def on_reaction_add(self, reaction, user):
         if os.getenv("REACTION_RESPONSES", "true").lower() != "true":
             return
-        if reaction.message.author != self.bot.user or user == self.bot.user:
+        if reaction.message.author != self.bot.user or user.bot:
             return
         channel = reaction.message.channel
+        if channel.id not in _allowed_channels():
+            return
         self._enqueue(channel.id, lambda: self._handle_reaction(reaction, user))
 
     async def _handle_reaction(self, reaction, user):
@@ -332,12 +369,9 @@ class ChatCog(commands.Cog):
             user_ctx = await asyncio.to_thread(get_user_context, author.id, author.display_name)
             debate_ctx = await asyncio.to_thread(get_debate_context, channel.id)
 
-            ch_state = self.bot.channel_image_state.get(channel.id, {})
-            tools = [_GENERATE_TOOL, _SEARCH_TOOL, _SUGGEST_TOOL]
+            tools = [_GENERATE_TOOL, _TRANSFORM_TOOL, _SEARCH_TOOL, _SUGGEST_TOOL]
             if allow_restart:
                 tools.append(_RESTART_TOOL)
-            if ch_state.get("last_transformed") or ch_state.get("last_generated"):
-                tools.append(_TRANSFORM_TOOL)
 
             gpt_response, tool_calls = await generate_gpt_response(
                 message_history, channel_behaviour, rag_context=rag_context, tools=tools,
@@ -354,30 +388,23 @@ class ChatCog(commands.Cog):
             restart_requested = False
             for tc in tool_calls:
                 if tc.function.name == "generate_image":
-                    args = json.loads(tc.function.arguments)
-                    prompt = args.get("prompt", "")
+                    args = _tool_args(tc)
+                    prompt = args.get("prompt")
+                    if not prompt:
+                        await channel.send("I fumbled that image request. Ask me again?")
+                        continue
                     image_result = await generate_image(prompt, size=ASPECTS.get(args.get("aspect")))
                     if isinstance(image_result, bytes):
-                        self.bot.channel_image_state.setdefault(channel.id, {})["last_generated"] = image_result
                         file = discord.File(io.BytesIO(image_result), filename="generated.png")
                         caption = f"Generated: {prompt[:300]}" + ("…" if len(prompt) > 300 else "")
                         img_msg = await channel.send(caption, file=file)
                         await async_store_message(channel.id, "assistant", f"[generated image for prompt: {prompt}]", img_msg.id)
-                    elif isinstance(image_result, str):
-                        await channel.send(image_result)
+                    else:
+                        await channel.send((image_result or "Something went wrong generating that image. Try again?")[:2000])
 
                 elif tc.function.name == "transform_image":
-                    instructions = json.loads(tc.function.arguments).get("instructions", "")
-                    last_image = ch_state.get("last_transformed") or ch_state.get("last_generated")
-                    image_result = await transform_image(last_image, instructions)
-                    if isinstance(image_result, bytes):
-                        self.bot.channel_image_state.setdefault(channel.id, {})["last_transformed"] = image_result
-                        file = discord.File(io.BytesIO(image_result), filename="transformed.png")
-                        caption = f"Transformed: {instructions[:300]}" + ("…" if len(instructions) > 300 else "")
-                        img_msg = await channel.send(caption, file=file)
-                        await async_store_message(channel.id, "assistant", f"[transformed image: {instructions}]", img_msg.id)
-                    elif isinstance(image_result, str):
-                        await channel.send(image_result)
+                    instructions = _tool_args(tc).get("instructions") or query
+                    await self._transform_and_post(channel, instructions, await last_channel_image(channel))
 
                 elif tc.function.name == "restart_bot":
                     if allow_restart and _is_bot_owner(author.id):
@@ -411,7 +438,7 @@ class ChatCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.author == self.bot.user:
+        if message.author.bot:  # itself included; replying to other bots can loop
             return
         if message.content.startswith(self.bot.command_prefix):
             return
@@ -434,9 +461,9 @@ class ChatCog(commands.Cog):
                 # and oddly named files often don't match by extension alone.
                 ctype = attachment.content_type or ""
                 fname = attachment.filename.lower()
-                if ctype.startswith("image/") or fname.endswith(IMAGE_EXTENSIONS):
+                if is_image(attachment):
                     image_processed = await self._analyze_and_reply(
-                        message, attachment.url, attachment.filename, channel_behaviour
+                        message, attachment.url, attachment.filename, channel_behaviour, attachment=attachment
                     )
                     break
                 if ctype.startswith("video/") or fname.endswith(VIDEO_EXTENSIONS):
