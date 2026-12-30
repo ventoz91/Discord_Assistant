@@ -49,6 +49,17 @@ async def test_sigterm_closes_bot_and_panel():
     assert bot.closed.is_set() and server.should_exit
 
 
+async def test_errors_while_shutting_down_are_not_a_crash():
+    bot, server = FakeBot(), FakeServer()
+
+    async def start(token):
+        await bot.closed.wait()
+        raise RuntimeError("Session is closed")
+    bot.start = start
+    asyncio.get_running_loop().call_later(0.05, os.kill, os.getpid(), signal.SIGTERM)
+    await asyncio.wait_for(run_together(bot, "t", server), 5)
+
+
 async def test_bot_crash_stops_the_process_with_its_error():
     bot, server = FakeBot(), FakeServer()
 

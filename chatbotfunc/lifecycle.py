@@ -40,5 +40,10 @@ async def run_together(bot, token: str, server: uvicorn.Server) -> None:
         await bot.close()
         results = await asyncio.gather(bot_task, panel_task, return_exceptions=True)
     for result in results:
-        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+        if not isinstance(result, BaseException) or isinstance(result, asyncio.CancelledError):
+            continue
+        if not stop.is_set():
             raise result
+        # py-cord's connect loop can trip over its own closed HTTP session
+        # ("Session is closed") when close() is called; expected on the way out.
+        logger.debug("ignored during shutdown: %r", result)
